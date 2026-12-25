@@ -1,9 +1,11 @@
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 import json
 import os
 import hashlib
+import pickle
 
 st.set_page_config(
     page_title="PlaceMate AI",
@@ -13,6 +15,7 @@ st.set_page_config(
 
 USERS_FILE = "users.json"
 DATA_FILE = "predictions.csv"
+MODEL_FILE = "placement_model.pkl"
 
 
 # ---------- PASSWORD ----------
@@ -41,9 +44,24 @@ def save_users(users):
         json.dump(users, f)
 
 
+# ---------- MACHINE LEARNING MODEL ----------
+
+@st.cache_resource
+def load_model():
+    with open(MODEL_FILE, "rb") as f:
+        return pickle.load(f)
+
+
 # ---------- STUDENT DATA ----------
 
 def load_data():
+    columns = [
+        "Username", "Name", "CGPA", "Python",
+        "Communication", "Aptitude", "Projects",
+        "Internship", "Score", "Result",
+        "ML Prediction", "Prediction Confidence"
+    ]
+
     if os.path.exists(DATA_FILE):
         df = pd.read_csv(DATA_FILE)
 
@@ -52,23 +70,13 @@ def load_data():
             "Python Skills": "Python"
         })
 
-        required_columns = [
-            "Username", "Name", "CGPA", "Python",
-            "Communication", "Aptitude",
-            "Projects", "Internship", "Score", "Result"
-        ]
-
-        for col in required_columns:
+        for col in columns:
             if col not in df.columns:
                 df[col] = None
 
         return df
 
-    return pd.DataFrame(columns=[
-        "Username", "Name", "CGPA", "Python",
-        "Communication", "Aptitude",
-        "Projects", "Internship", "Score", "Result"
-    ])
+    return pd.DataFrame(columns=columns)
 
 
 # ---------- SESSION ----------
@@ -91,7 +99,7 @@ def show_logo(width=450):
     elif os.path.exists("logo.jpeg"):
         st.image("logo.jpeg", width=width)
     else:
-        st.warning("Please add logo.jpg to the project folder.")
+        st.warning("Please add logo.jpeg to the project folder.")
 
 
 # ---------- LOGIN AND REGISTRATION ----------
@@ -117,10 +125,7 @@ if not st.session_state.logged_in:
         st.subheader("🔐 Welcome Back")
 
         username = st.text_input("Username")
-        password = st.text_input(
-            "Password",
-            type="password"
-        )
+        password = st.text_input("Password", type="password")
 
         if st.button("Login", use_container_width=True):
 
@@ -130,11 +135,9 @@ if not st.session_state.logged_in:
                 username in users
                 and users[username]["password"] == hash_password(password)
             ):
-
                 st.session_state.logged_in = True
                 st.session_state.username = username
                 st.session_state.role = users[username]["role"]
-
                 st.rerun()
 
             else:
@@ -195,11 +198,9 @@ else:
     st.sidebar.write("Role: " + st.session_state.role.title())
 
     if st.sidebar.button("Logout"):
-
         st.session_state.logged_in = False
         st.session_state.username = ""
         st.session_state.role = ""
-
         st.rerun()
 
 
@@ -216,7 +217,7 @@ else:
 
             for col in [
                 "CGPA", "Python", "Communication",
-                "Aptitude", "Score"
+                "Aptitude", "Score", "Prediction Confidence"
             ]:
                 df[col] = pd.to_numeric(
                     df[col], errors="coerce"
@@ -249,7 +250,7 @@ else:
                 result_count,
                 names="Result",
                 values="Students",
-                title="Placement Results",
+                title="ML Placement Results",
                 color="Result",
                 color_discrete_map={
                     "Ready": "blue",
@@ -257,10 +258,7 @@ else:
                 }
             )
 
-            st.plotly_chart(
-                fig1,
-                use_container_width=True
-            )
+            st.plotly_chart(fig1, use_container_width=True)
 
             # AVERAGE SKILLS
 
@@ -268,13 +266,11 @@ else:
 
             skills = pd.DataFrame({
                 "Skill": [
-                    "Placement Readiness",
                     "Python",
                     "Communication",
                     "Aptitude"
                 ],
                 "Average": [
-                    df["Score"].mean(),
                     df["Python"].mean(),
                     df["Communication"].mean(),
                     df["Aptitude"].mean()
@@ -288,26 +284,28 @@ else:
                 color="Skill",
                 title="Average Student Skills",
                 color_discrete_map={
-                    "Placement Readiness": "blue",
                     "Python": "lightgreen",
                     "Communication": "violet",
                     "Aptitude": "pink"
                 }
             )
 
-            st.plotly_chart(
-                fig2,
-                use_container_width=True
+            st.plotly_chart(fig2, use_container_width=True)
+
+            # PREDICTION CONFIDENCE
+
+            st.subheader("ML Prediction Confidence")
+
+            st.metric(
+                "Average Prediction Confidence",
+                f"{df['Prediction Confidence'].mean():.1f}%"
             )
 
             # STUDENT RECORDS
 
             st.subheader("Student Records")
 
-            st.dataframe(
-                df,
-                use_container_width=True
-            )
+            st.dataframe(df, use_container_width=True)
 
             st.download_button(
                 "📥 Download Student Reports",
@@ -373,110 +371,155 @@ else:
         if submit:
 
             if not name.strip():
-
                 st.warning("Please enter your name.")
+
+            elif not os.path.exists(MODEL_FILE):
+                st.error(
+                    "ML model file not found. "
+                    "Please upload placement_model.pkl to GitHub."
+                )
 
             else:
 
-                score = (
-                    cgpa * 10
-                    + python * 0.3
-                    + communication * 0.2
-                    + aptitude * 0.2
-                ) / 2
+                try:
+                    model = load_model()
 
-                result = (
-                    "Ready"
-                    if score >= 60
-                    else "Needs Improvement"
-                )
+                    # Convert website skill scores (0-100)
+                    # into model training scale (0-10)
 
-                st.divider()
+                    student_data = pd.DataFrame([{
+                        "CGPA": cgpa,
+                        "Python_Skill": python / 10,
+                        "Communication": communication / 10,
+                        "Aptitude": aptitude / 10,
+                        "Projects": projects,
+                        "Internship": internship
+                    }])
 
-                st.subheader("Your Placement Result")
+                    prediction = model.predict(student_data)[0]
 
-                st.metric(
-                    "Placement Readiness",
-                    f"{score:.1f}%"
-                )
-
-                if result == "Ready":
-
-                    st.success(
-                        "Congratulations! You are Placement Ready 🎉"
+                    confidence = (
+                        model.predict_proba(student_data).max() * 100
                     )
 
-                    st.subheader("🌟 Keep Improving")
+                    prediction = str(prediction)
 
-                    st.write(
-                        "Continue practicing your skills to maintain your performance."
+                    if prediction.lower() == "yes":
+                        result = "Ready"
+                    else:
+                        result = "Needs Improvement"
+
+                    st.divider()
+
+                    st.subheader("🤖 Your ML Placement Result")
+
+                    col1, col2 = st.columns(2)
+
+                    col1.metric(
+                        "Predicted Placement",
+                        prediction
                     )
 
-                else:
-
-                    st.warning(
-                        "You need to improve your skills."
+                    col2.metric(
+                        "Prediction Confidence",
+                        f"{confidence:.1f}%"
                     )
+
+                    if result == "Ready":
+
+                        st.success(
+                            "Congratulations! ML predicts that "
+                            "you are Placement Ready 🎉"
+                        )
+
+                    else:
+
+                        st.warning(
+                            "ML predicts that you may need "
+                            "to improve your skills."
+                        )
+
+                    # IMPROVEMENT SUGGESTIONS
 
                     st.subheader("💡 Your Improvement Suggestions")
 
+                    suggestions = []
+
                     if python < 60:
-                        st.write(
+                        suggestions.append(
                             "🐍 Python: Practice coding problems daily."
                         )
 
                     if communication < 60:
-                        st.write(
+                        suggestions.append(
                             "💬 Communication: Practice English speaking daily."
                         )
 
                     if aptitude < 60:
-                        st.write(
+                        suggestions.append(
                             "🧠 Aptitude: Solve 10 questions every day."
                         )
 
                     if cgpa < 7:
-                        st.write(
-                            "🎓 CGPA: Focus on academics and improve your grades."
+                        suggestions.append(
+                            "🎓 CGPA: Focus on academics and improve grades."
                         )
 
                     if projects == 0:
-                        st.write(
+                        suggestions.append(
                             "💻 Projects: Build at least one practical project."
                         )
 
                     if internship == "No":
-                        st.write(
+                        suggestions.append(
                             "🏢 Internship: Try applying for internships."
                         )
 
-                # SAVE REPORT
+                    if suggestions:
+                        for suggestion in suggestions:
+                            st.write(suggestion)
+                    else:
+                        st.success(
+                            "Good job! Keep improving your skills."
+                        )
 
-                record = pd.DataFrame([{
-                    "Username": st.session_state.username,
-                    "Name": name,
-                    "CGPA": cgpa,
-                    "Python": python,
-                    "Communication": communication,
-                    "Aptitude": aptitude,
-                    "Projects": projects,
-                    "Internship": internship,
-                    "Score": round(score, 2),
-                    "Result": result
-                }])
+                    # SAVE REPORT
 
-                old_df = load_data()
+                    record = pd.DataFrame([{
+                        "Username": st.session_state.username,
+                        "Name": name,
+                        "CGPA": cgpa,
+                        "Python": python,
+                        "Communication": communication,
+                        "Aptitude": aptitude,
+                        "Projects": projects,
+                        "Internship": internship,
+                        "Score": round(confidence, 2),
+                        "Result": result,
+                        "ML Prediction": prediction,
+                        "Prediction Confidence": round(confidence, 2)
+                    }])
 
-                updated_df = pd.concat(
-                    [old_df, record],
-                    ignore_index=True
-                )
+                    old_df = load_data()
 
-                updated_df.to_csv(
-                    DATA_FILE,
-                    index=False
-                )
+                    updated_df = pd.concat(
+                        [old_df, record],
+                        ignore_index=True
+                    )
 
-                st.success(
-                    "Your student report has been saved successfully!"
-                )
+                    updated_df.to_csv(
+                        DATA_FILE,
+                        index=False
+                    )
+
+                    st.success(
+                        "Your ML student report has been saved successfully!"
+                    )
+
+                except Exception as e:
+                    st.error(
+                        "Prediction error: " + str(e)
+                    )
+                    st.info(
+                        "Please check the ML model and its feature columns."
+                    )
